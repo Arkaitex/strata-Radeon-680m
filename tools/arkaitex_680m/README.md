@@ -58,7 +58,7 @@ python tools/arkaitex_680m/bench.py run --url http://127.0.0.1:8080 \
 python tools/arkaitex_680m/bench.py compare baseline.json candidate.json
 ```
 
-Before testing decode, collect **memory/RAM pressure, SSD reads, GPU resets, CPU threads, prompt throughput and real TaskChat agent success** separately. Do not optimize only `tok/s` while reducing coding quality. The strict hash comparison is a *conservative guard*, not a complete evaluation of model quality. For agents, validate actual tool-call execution, retry, JSON schema and end-to-end job success with TaskChat.
+Before testing decode, collect **memory/RAM pressure, SSD reads, GPU resets, CPU threads, prompt throughput and real TaskChat agent success** separately. Do not optimize only `tok/s` while reducing coding quality. The strict hash comparison is a *conservative guard*, not a complete evaluation of model quality. It also refuses missing or duplicated test cases, checks each workload against a 10% maximum decode regression, and requires valid real engine timings; a high overall median alone cannot hide a slower coding workload. For agents, validate actual tool-call execution, retry, JSON schema and end-to-end job success with TaskChat.
 
 Proposed A/B candidates after successful GPU bring-up: `--spec 0 / 2 / 4`, `STRATA_EXPERT_V2`, `STRATA_LFUSE`, `STRATA_Q8_PACKED`, `STRATA_Q6_PACKED`, `STRATA_PLE_BATCH`, pool worker count, hot-expert caching, SSD/PLE locality, and KV format. Start with **one switch at a time**. Some switches change rounding: compare the outputs and refuse changes until quality is measured. Existing 780M benchmark numbers are **not** 680M results. Shared UMA bandwidth and 32 GB of physical RAM are hard ceilings; no claims of a 2× speedup without a same-hardware result.
 

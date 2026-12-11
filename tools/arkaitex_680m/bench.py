@@ -202,23 +202,60 @@ def compare(first, second, *, min_speedup=1.05):
         raise ValueError('Incomparable runs (suite/model/pack/reasoning/sample count differ)')
     if not isinstance(first.get('pack_sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', first['pack_sha256']):
         raise ValueError('Supply the actual pack SHA-256 before promoting a candidate')
-    a, b = first['rows'], second['rows']
-    if len(a) != len(b) or [(r['id'], r['round']) for r in a] != [(r['id'], r['round']) for r in b]:
-        raise ValueError('Missing or mismatched benchmark cases')
+    if first.get('suite_sha256') != SUITE_HASH:
+        raise ValueError('Unknown benchmark suite')
+    runs = first.get('runs')
+    if type(runs) is not int or not 1 <= runs <= 20:
+        raise ValueError('Invalid sample count')
+    required = [(task['id'], rnd) for rnd in range(1, runs + 1) for task in SUITE]
+    aligned = []
+    for report in (first, second):
+        rows = report.get('rows')
+        if not isinstance(rows, list) or len(rows) != len(required):
+            raise ValueError('Incomplete benchmark suite')
+        lookup = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('Invalid benchmark row')
+            key = (row.get('id'), row.get('round'))
+            if key not in required or key in lookup:
+                raise ValueError('Duplicate or unexpected benchmark case')
+            lookup[key] = row
+        aligned.append([lookup[key] for key in required])
+    a, b = aligned
     ta, tb = summarize(a), summarize(b)
     same_output = all(x['response_sha256'] == y['response_sha256'] for x, y in zip(a, b))
     structured_ok = all(x.get('structured_valid') is True and y.get('structured_valid') is True
                         for x, y in zip(a, b) if x['id'] == 'structured')
     tool_ok = all(x.get('tool_valid') is True and y.get('tool_valid') is True
                   for x, y in zip(a, b) if x['id'] == 'tool_call')
-    valid_timings = ta['median_decode_tps'] is not None and tb['median_decode_tps'] is not None
-    speedup = tb['median_decode_tps'] / ta['median_decode_tps'] if valid_timings and ta['median_decode_tps'] else None
+    valid_timings = all(
+        type(row.get('decode_tps_engine')) in (int, float)
+        and math.isfinite(row['decode_tps_engine'])
+        and row['decode_tps_engine'] > 0
+        and type(row.get('ttft_s')) in (int, float)
+        and math.isfinite(row['ttft_s'])
+        and row['ttft_s'] > 0
+        for row in (*a, *b))
+    speedup = tb['median_decode_tps'] / ta['median_decode_tps'] if valid_timings else None
+    case_speedup = {}
+    if valid_timings:
+        for task in SUITE:
+            key = task['id']
+            old = statistics.median(r['decode_tps_engine'] for r in a if r['id'] == key)
+            new = statistics.median(r['decode_tps_engine'] for r in b if r['id'] == key)
+            case_speedup[key] = round(new / old, 5)
+    # Overall medians can conceal a coding or tool-use workload regression.
+    no_case_slower = valid_timings and all(ratio >= 0.90 for ratio in case_speedup.values())
     ttft_ok = (ta['median_ttft_s'] is not None and tb['median_ttft_s'] is not None and
                tb['median_ttft_s'] <= ta['median_ttft_s'] * 1.10)
     # Never auto-adopt an engine from quality/speed summaries alone. This is a
     # strict *candidate* gate, followed by human review and agent acceptance.
-    candidate = bool(same_output and structured_ok and tool_ok and ttft_ok and speedup is not None and speedup >= min_speedup)
+    candidate = bool(same_output and structured_ok and tool_ok and ttft_ok and no_case_slower
+                     and speedup is not None and speedup >= min_speedup)
     return {'baseline': ta, 'candidate': tb, 'speedup': speedup,
+            'per_case_decode_speedup': case_speedup,
+            'no_case_over_10pct_slower': bool(no_case_slower),
             'same_greedy_output_hashes': same_output, 'structured_json_valid': structured_ok, 'tool_call_valid': tool_ok,
             'ttft_within_10pct': bool(ttft_ok), 'candidate_for_review': candidate,
             'note': 'No automatic promotion; equal output hashes are a conservative proxy, not a full quality evaluation.'}

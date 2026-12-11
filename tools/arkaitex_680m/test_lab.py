@@ -132,5 +132,48 @@ class QualityGateTests(unittest.TestCase):
             bench.compare(self.base, trial)
 
 
+    def test_missing_required_tool_or_structured_cases_is_rejected(self):
+        for missing in ('tool_call', 'structured'):
+            trial = copy.deepcopy(self.base)
+            trial['rows'] = [r for r in trial['rows'] if r['id'] != missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'Incomplete'):
+                bench.compare(self.base, trial)
+
+    def test_duplicate_case_and_wrong_suite_are_rejected(self):
+        trial = copy.deepcopy(self.base)
+        trial['rows'][-1] = copy.deepcopy(trial['rows'][0])
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            bench.compare(self.base, trial)
+        trial = copy.deepcopy(self.base)
+        trial['suite_sha256'] = 'wrong'
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            bench.compare(self.base, trial)
+
+    def test_other_fast_cases_cannot_hide_coding_slowdown(self):
+        trial = copy.deepcopy(self.base)
+        for row in trial['rows']:
+            row['decode_tps_engine'] = 25.0
+            if row['id'] == 'decode_code':
+                row['decode_tps_engine'] = 8.0
+        result = bench.compare(self.base, trial)
+        self.assertGreater(result['speedup'], 1.05)
+        self.assertFalse(result['no_case_over_10pct_slower'])
+        self.assertFalse(result['candidate_for_review'])
+
+    def test_missing_or_nonfinite_timings_cannot_be_promoted(self):
+        for value in (None, float('nan'), float('inf'), 0.0):
+            trial = copy.deepcopy(self.base)
+            trial['rows'][0]['decode_tps_engine'] = value
+            with self.subTest(value=value):
+                self.assertFalse(bench.compare(self.base, trial)['candidate_for_review'])
+
+    def test_different_row_order_aligns_same_rounds(self):
+        trial = copy.deepcopy(self.base)
+        trial['rows'].reverse()
+        for row in trial['rows']:
+            row['decode_tps_engine'] = 12.0
+        self.assertTrue(bench.compare(self.base, trial)['candidate_for_review'])
+
+
 if __name__ == '__main__':
     unittest.main()
