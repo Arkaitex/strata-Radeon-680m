@@ -146,7 +146,7 @@ class QualityGateTests(unittest.TestCase):
             bench.compare(self.base, trial)
         trial = copy.deepcopy(self.base)
         trial['suite_sha256'] = 'wrong'
-        with self.assertRaisesRegex(ValueError, 'Unknown'):
+        with self.assertRaisesRegex(ValueError, 'Incomparable'):
             bench.compare(self.base, trial)
 
     def test_other_fast_cases_cannot_hide_coding_slowdown(self):
