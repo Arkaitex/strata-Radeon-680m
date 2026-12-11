@@ -55,7 +55,7 @@ struct RowCache {
         used = 0;
         // When sets is a power of two, unsigned x % sets == x & (sets-1).
         // Keep the original modulo mapping unless the user opts in.
-        const char* flag = std::getenv("STRATA_680M_PLE_FAST_INDEX");
+        const char* flag = std::getenv("ARKAITEX_680M_PLE_FAST_INDEX");
         fast_index = flag && flag[0] == '1' && flag[1] == '\0' &&
                      cache_index::power_of_two(sets);
         fast_mask = fast_index ? sets - 1 : 0;
