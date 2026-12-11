@@ -1690,7 +1690,7 @@ class StrataEngine:
             if ids:
                 # only these ids are printed; the engine's comma-separated list, renormalised below
                 keys += " allowed=" + ",".join(str(i) for i in ids)
-        return keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
+        return keys + StrataEngine.projection_key(sampling) + StrataEngine.lora_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
 
     @staticmethod
     def projection_key(sampling: dict) -> str:
@@ -1698,6 +1698,57 @@ class StrataEngine:
         started with one (--control-vector-scaled; an engine without one ignores the key).  Absent = on."""
         on = sampling.get("experimental_speed_projection")
         return f" cvec={int(on)}" if isinstance(on, bool) else ""
+
+    @staticmethod
+    def format_lora_spec(val) -> str | None:
+        """Canonical, bounded native mixture syntax. Never pass unvalidated text to GEN."""
+        if val is None:
+            return None
+        import re
+        if isinstance(val, str):
+            if val in ("none", "off", "0"):
+                return "none"
+            if val == "default":
+                return "default"
+            items = val.split(",")
+        elif isinstance(val, list):
+            if any(not isinstance(x, str) for x in val):
+                raise ValueError("lora: list entries must be strings")
+            items = val
+        elif isinstance(val, dict):
+            items = []
+            for name, scale in val.items():
+                if not isinstance(name, str) or isinstance(scale, bool) or not isinstance(scale, (int, float)):
+                    raise ValueError("lora: expected adapter names and numeric scales")
+                if not 0 <= scale <= 1.5:
+                    raise ValueError("lora: scale must be between 0 and 1.5")
+                items.append(f"{name}:{float(scale)}")
+        else:
+            raise ValueError("lora: expected string, list, or object")
+        if not items:
+            return "none"
+        if len(items) > 16:
+            raise ValueError("lora: at most 16 entries")
+        seen = set()
+        parts = []
+        for item in items:
+            m = re.fullmatch(r"([a-z0-9_-]{1,64})(?::([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))?", item)
+            if not m:
+                raise ValueError("lora: invalid adapter name or scale")
+            name, number = m.groups()
+            if name in seen or name in ("none", "off", "default", "0"):
+                raise ValueError("lora: duplicate or reserved adapter name")
+            scale = float(number) if number is not None else 1.0
+            if not math.isfinite(scale) or not 0 <= scale <= 1.5:
+                raise ValueError("lora: scale must be between 0 and 1.5")
+            seen.add(name)
+            parts.append(f"{name}:{scale}")
+        return ",".join(sorted(parts))
+
+    @staticmethod
+    def lora_key(sampling: dict) -> str:
+        spec = StrataEngine.format_lora_spec(sampling.get("lora"))
+        return f" lora={spec}" if spec else ""
 
     def _send(self, text: str):
         btrace("send>", text[:60])
@@ -4596,6 +4647,7 @@ class Service:
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
         self.fit_max_tokens = fit_max_tokens          # default: clamp the output cap to the room left; False (--no-fit-max-tokens) = 400
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
+        self.lora_presets: dict[str, dict] = {}       # model-name -> {lora, experimental_speed_projection, ...}
         self.strict_model: bool = os.environ.get("STRATA_STRICT_MODEL", "").strip().lower() in ("1", "true", "yes", "on")
         self.answer_room = True                       # 0.1.45: see ANSWER_ROOM_MIN_CAP (the config's "answer_room": false turns it off)
         try:                                          # Inkling: one default thinking budget for every level (STRATA_INKLING_THINKING_BUDGET, tokens, 0 = none); None: by level
@@ -6484,9 +6536,20 @@ class Service:
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
         )
         defaults = {**card, **self.sampling_defaults, **self.shared}
-        if defaults:                   # the request's own fields win (explicit 0 stays greedy)
+        preset = None
+        if isinstance(sampling, dict):
+            asked_model = sampling.get("model")
+            if isinstance(asked_model, str) and asked_model in self.lora_presets:
+                preset = self.lora_presets[asked_model]
+            elif isinstance(asked_model, str) and "+" in asked_model and sampling.get("lora") is None:
+                loaded_raw = str((getattr(self.engine, "info", None) or {}).get("lora") or "")
+                loaded_names = {x.strip() for x in loaded_raw.split(",") if x.strip() and x.strip() != "0"}
+                segs = asked_model.split("+")[1:]
+                if segs and all((s.split(":", 1)[0] in loaded_names or s in ("none", "off", "0")) for s in segs):
+                    preset = {"lora": ",".join(segs)}
+        if defaults or preset:         # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
-            sampling = {**defaults, **req_values}
+            sampling = {**defaults, **(preset or {}), **req_values}
         if self.loop_direct_t1 and not thinking and not req_explicit_loop_passes:
             loaded_passes = int(((getattr(self.engine, "info", None) or {}).get("loop_passes")) or 0)
             if loaded_passes >= 2:
@@ -8336,6 +8399,11 @@ def make_handler(svc: Service):
                                                        "code": "model_not_found"}})
                         else:
                             self._json(200, item)
+            elif path == "/arkaitex/mol/inventory":
+                if self._authorized():
+                    raw = str((getattr(svc.engine, "info", None) or {}).get("lora") or "0")
+                    names = [n for n in raw.split(",") if n and n != "0"]
+                    self._json(200, {"backend": "strata-peft-v1", "names": names})
             elif path == "/props":
                 if self._authorized():
                     self._props()
@@ -8929,6 +8997,11 @@ def make_handler(svc: Service):
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
+            if req.get("lora") is not None:
+                spec = StrataEngine.format_lora_spec(req["lora"])
+                names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                    raise ValueError("lora: native backend does not have the requested adapters loaded")
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
@@ -9176,6 +9249,11 @@ def make_handler(svc: Service):
             svc.load()
             try:
                 svc.validate_loop_request(req)
+                if req.get("lora") is not None:
+                    spec = StrataEngine.format_lora_spec(req["lora"])
+                    names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                    if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                        raise ValueError("lora: native backend does not have the requested adapters loaded")
             except ValueError as e:
                 raise ResponsesError(str(e), str(e).partition(":")[0]) from None
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
@@ -9236,6 +9314,11 @@ def make_handler(svc: Service):
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
+            if req.get("lora") is not None:
+                spec = StrataEngine.format_lora_spec(req["lora"])
+                names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                    raise ValueError("lora: native backend does not have the requested adapters loaded")
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             try:
@@ -10345,10 +10428,26 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         print(line, flush=True)
     svc.codex_thread_titles = cfg.get("codex_thread_titles") is True    # #923: opt-in, off by default
     svc.codex_compaction_cache = cfg.get("codex_compaction_cache") is True   # #924: opt-in, off by default
+    presets_cfg = cfg.get("lora_presets")
+    if presets_cfg is not None:
+        if not isinstance(presets_cfg, dict):
+            raise SystemExit("[strata] config lora_presets must be an object mapping model name -> {lora, ...}")
+        svc.lora_presets = {str(k).strip(): dict(v) for k, v in presets_cfg.items() if isinstance(v, dict) and str(k).strip()}
+    aliases_cfg = cfg.get("aliases")
+    if svc.lora_presets:
+        extra_aliases = list(svc.lora_presets.keys())
+        if aliases_cfg is None:
+            aliases_cfg = extra_aliases
+        elif isinstance(aliases_cfg, list):
+            aliases_cfg = [*aliases_cfg, *extra_aliases]
+        elif isinstance(aliases_cfg, str):
+            aliases_cfg = [*aliases_cfg.split(","), *extra_aliases]
     try:
-        svc.set_aliases(cfg.get("aliases"))             # #297: other names the model answers to
+        svc.set_aliases(aliases_cfg)                    # #297: other names the model answers to
     except ValueError as e:
         raise SystemExit(f"[strata] config {e}")
+    if svc.lora_presets:
+        print(f"[strata] lora presets: {list(svc.lora_presets.keys())}", flush=True)
     if svc.aliases:
         print(f"[strata] model aliases: {', '.join(svc.aliases)}", flush=True)
     if a.strict_model or cfg.get("strict_model") is True:
