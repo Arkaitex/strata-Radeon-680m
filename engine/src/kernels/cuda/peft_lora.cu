@@ -1,6 +1,8 @@
 // src/kernels/cuda/peft_lora.cu - Sidecar PEFT LoRA loader, multi-LoRA chaining & optimized FP16 tiled CUDA kernels.
 #include "strata/kernels/peft_lora.hpp"
 #include "strata/kernels/bf16_bits.hpp"
+#include "strata/core/geometry.hpp"
+#include <set>
 
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
@@ -244,9 +246,13 @@ inline uint16_t f32_to_f16_bits(float v) {
 bool load_safetensors_cpu(const std::string& path, std::map<std::string, HostTensor>& out, std::string& err) {
     std::ifstream f(path, std::ios::binary);
     if (!f) { err = "peft_lora: cannot open " + path; return false; }
+    f.seekg(0, std::ios::end);
+    const std::streamoff file_len = f.tellg();
+    if (file_len < 8 || file_len > std::streamoff(512ull << 20)) { err = "peft_lora: invalid file size or over 512 MiB limit"; return false; }
+    f.seekg(0, std::ios::beg);
     uint64_t hdr_len = 0;
     f.read(reinterpret_cast<char*>(&hdr_len), 8);
-    if (!f || hdr_len == 0 || hdr_len > (128ull << 20)) {
+    if (!f || hdr_len == 0 || hdr_len > (16ull << 20) || hdr_len > (uint64_t)file_len - 8) {
         err = "peft_lora: invalid safetensors header length in " + path;
         return false;
     }
@@ -271,17 +277,30 @@ bool load_safetensors_cpu(const std::string& path, std::map<std::string, HostTen
             return false;
         }
         const std::string& dtype = it_dt->second.str;
+        for (const auto& offset : it_of->second.arr) {
+            if (offset.type != JsonVal::kNum || !std::isfinite(offset.num) || offset.num < 0 ||
+                offset.num > (double)((uint64_t)file_len - data_base) || std::floor(offset.num) != offset.num) {
+                err = "peft_lora: invalid tensor offset for " + name; return false;
+            }
+        }
         const uint64_t off0 = (uint64_t) it_of->second.arr[0].num;
         const uint64_t off1 = (uint64_t) it_of->second.arr[1].num;
         if (off1 < off0) { err = "peft_lora: invalid offsets for " + name; return false; }
         const uint64_t nbytes = off1 - off0;
         HostTensor ht;
         uint64_t nelem = 1;
+        if (it_sh->second.arr.size() != 2) { err = "peft_lora: only rank-2 tensors supported: " + name; return false; }
         for (const auto& d : it_sh->second.arr) {
+            if (d.type != JsonVal::kNum || !std::isfinite(d.num) || d.num < 1 || d.num > 65536 || std::floor(d.num) != d.num) {
+                err = "peft_lora: invalid tensor dimension for " + name; return false;
+            }
             const int64_t dim = (int64_t) d.num;
+            if (nelem > (64ull << 20) / (uint64_t)dim) { err = "peft_lora: tensor too large"; return false; }
             ht.shape.push_back(dim);
             nelem *= (uint64_t) dim;
         }
+        const uint64_t element_bytes = dtype == "F32" ? 4 : (dtype == "F16" || dtype == "BF16" ? 2 : 0);
+        if (!element_bytes || nbytes != nelem * element_bytes) { err = "peft_lora: invalid tensor type or byte count for " + name; return false; }
         raw.resize((size_t) nbytes);
         f.seekg((std::streamoff) (data_base + off0), std::ios::beg);
         f.read(reinterpret_cast<char*>(raw.data()), (std::streamsize) nbytes);
@@ -303,6 +322,7 @@ bool load_safetensors_cpu(const std::string& path, std::map<std::string, HostTen
             err = "peft_lora: unsupported dtype '" + dtype + "' for " + name;
             return false;
         }
+        for (float v : ht.data) if (!std::isfinite(v)) { err = "peft_lora: nonfinite tensor value in " + name; return false; }
         out.emplace(name, std::move(ht));
     }
     return true;
@@ -836,6 +856,7 @@ bool peft_lora_load(const std::string& name, const std::string& path, float defa
     if (!load_safetensors_cpu(weights_path.string(), tensors, err)) return false;
 
     std::vector<HostHook> hooks;
+    std::set<std::pair<int64_t,int>> seen_targets;
     int max_rank = 0;
     int unmatched_a = 0;
     uint64_t bytes_vram = 0;
@@ -876,6 +897,28 @@ bool peft_lora_load(const std::string& name, const std::string& path, float defa
             return false;
         }
 
+        const auto& geom = strata::core::kCompiledGeometry;
+        const int64_t n = geom.n_embd, q = geom.n_head * geom.head_dim, kv = geom.n_head_kv * geom.head_dim;
+        int64_t want_in = n, want_out = 0;
+        bool attention = false, mixer = false;
+        switch (tgt) {
+            case PeftTarget::kQsaQ: want_out=2*q; attention=true; break;
+            case PeftTarget::kQsaK: case PeftTarget::kQsaV: want_out=kv; attention=true; break;
+            case PeftTarget::kQsaO: want_in=q; want_out=n; attention=true; break;
+            case PeftTarget::kGdnQkv: want_out=geom.ssm_conv_channels; mixer=true; break;
+            case PeftTarget::kGdnZ: want_out=geom.ssm_value_dim; mixer=true; break;
+            case PeftTarget::kGdnA: case PeftTarget::kGdnB: want_out=geom.ssm_v_heads; mixer=true; break;
+            case PeftTarget::kGdnOut: want_in=geom.ssm_value_dim; want_out=n; mixer=true; break;
+            case PeftTarget::kMoeGate: want_out=geom.n_expert; break;
+            case PeftTarget::kShGate: case PeftTarget::kShUp: want_out=geom.n_ff_shexp; break;
+            case PeftTarget::kShDown: want_in=geom.n_ff_shexp; want_out=n; break;
+            default: break;
+        }
+        const bool qsa = strata::core::is_qsa_layer(geom, layer);
+        if (in_dim != want_in || out_dim != want_out || (attention && !qsa) || (mixer && qsa) ||
+            !seen_targets.emplace(layer, (int)tgt).second) {
+            err = "peft_lora: wrong Qwen4 geometry or duplicate projection: " + k; return false;
+        }
         float alpha = (global_alpha > 0.0f) ? global_alpha : (float) rank;
         for (const auto& [pat, val] : alpha_pattern) {
             if (k.find(pat) != std::string::npos || mod.find(pat) != std::string::npos) {
@@ -884,6 +927,11 @@ bool peft_lora_load(const std::string& name, const std::string& path, float defa
             }
         }
         const float static_scale = use_rslora ? (alpha / std::sqrt((float) rank)) : (alpha / (float) rank);
+        if (!std::isfinite(static_scale) || static_scale <= 0.0f ||
+            std::any_of(ta.data.begin(),ta.data.end(),[](float v){return std::fabs(v)>65504.0f;}) ||
+            std::any_of(tb.data.begin(),tb.data.end(),[static_scale](float v){return !std::isfinite(v*static_scale)||std::fabs(v*static_scale)>65504.0f;})) {
+            err = "peft_lora: invalid alpha or FP16 overflow: " + k; return false;
+        }
 
         HostHook hh;
         hh.layer = layer;
@@ -943,6 +991,9 @@ bool peft_lora_load(const std::string& name, const std::string& path, float defa
         hooks.push_back(std::move(hh));
     }
 
+    if (tensors.size() != hooks.size()*2) {
+        err = "peft_lora: refusing adapter with orphaned or extra tensors"; return false;
+    }
     if (hooks.empty()) {
         err = "peft_lora: no supported LoRA tensors matched in " + weights_path.string() +
               " (unmatched lora_A keys: " + std::to_string(unmatched_a) + ")";

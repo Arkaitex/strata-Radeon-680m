@@ -6686,6 +6686,9 @@ int main(int argc, char** argv) {
             return 2;
         }
         o.pipeline_windows = 0;
+        if (g.n_expert != strata::core::kCompiledGeometry.n_expert) {
+            std::fprintf(stderr, "native LoRA does not yet support a pruned router geometry\n"); return 2;
+        }
 #endif
         lora_summary.clear();
         for (const auto& ls : o.lora_specs) {
