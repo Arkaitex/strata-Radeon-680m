@@ -2,6 +2,7 @@
 #include <strata/ngram/ple_cache_index.hpp>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
@@ -17,7 +18,7 @@ static double timing(const std::vector<uint32_t>& rows, uint64_t sets, bool fast
     sink = total;
     return std::chrono::duration<double, std::nano>(end - begin).count() / (rows.size() * repeats);
 }
-int main() {
+int main(int argc, char** argv) {
     static_assert(ci::choose(12345, 131072, true) == ci::reference(12345, 131072));
     static_assert(ci::choose(12345, 131071, true) == ci::reference(12345, 131071));
     const uint64_t capacities[] = {0,1,2,3,7,8,13,16,511,512,1024,131071,131072,131073,
@@ -34,9 +35,14 @@ int main() {
             require(ci::choose(row, cap, true) == ci::reference(row, cap), "fast index changed the cache set");
             require(ci::choose(row, cap, false) == ci::reference(row, cap), "disabled index changed the cache set");
         }
+    // Read divisor through a runtime-dependent input to prevent the compiler
+    // folding x % 131072 into x & 131071 in both benchmark arms.
+    // Compiling with a known constant would compare two masked paths.
+    const uint64_t bench_sets = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 131072;
+    require(ci::power_of_two(bench_sets), "Benchmark set count must be a power of two");
     const int repeats = 50;
-    const double old1 = timing(rows,131072,false,repeats), fast1 = timing(rows,131072,true,repeats);
-    const double fast2 = timing(rows,131072,true,repeats), old2 = timing(rows,131072,false,repeats);
+    const double old1 = timing(rows,bench_sets,false,repeats), fast1 = timing(rows,bench_sets,true,repeats);
+    const double fast2 = timing(rows,bench_sets,true,repeats), old2 = timing(rows,bench_sets,false,repeats);
     std::printf("CPU-only 131072-set PLE index ns/lookup: modulo %.3f/%.3f, opt-in mask %.3f/%.3f, checksum %llu. NOT full model decode.\n",
                 old1,old2,fast1,fast2,static_cast<unsigned long long>(sink));
     return 0;
