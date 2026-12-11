@@ -1,10 +1,12 @@
 // src/ngram/ple_reader.cpp - see include/strata/ngram/ple_reader.hpp.
 #include "strata/ngram/ple_reader.hpp"
+#include "strata/ngram/ple_cache_index.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/core/progress.hpp"   // #4682: a completed table read is progress for the serve watchdog
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -41,6 +43,8 @@ struct RowCache {
     std::vector<uint8_t> data;      // sets * WAYS * rb
     std::vector<uint8_t> next;      // per-set replacement pointer
     uint64_t used = 0;
+    bool fast_index = false;            // opt-in only
+    uint64_t fast_mask = 0;
 
     void init(uint64_t rows, uint32_t row_bytes = ROW_BYTES) {
         sets = rows / WAYS;
@@ -49,21 +53,27 @@ struct RowCache {
         data.assign(sets * WAYS * rb, 0);
         next.assign(sets, 0);
         used = 0;
+        // When sets is a power of two, unsigned x % sets == x & (sets-1).
+        // Keep the original modulo mapping unless the user opts in.
+        const char* flag = std::getenv("STRATA_680M_PLE_FAST_INDEX");
+        fast_index = flag && flag[0] == '1' && flag[1] == '\0' &&
+                     cache_index::power_of_two(sets);
+        fast_mask = fast_index ? sets - 1 : 0;
     }
-    static uint64_t mix(uint32_t r) {
-        uint64_t x = r * 0x9E3779B97F4A7C15ull;
-        return x ^ (x >> 29);
+    uint64_t set_index(uint32_t row) const {
+        const uint64_t hash = cache_index::mix(row);
+        return fast_index ? (hash & fast_mask) : (hash % sets);
     }
     const uint8_t* find(uint32_t row) const {
         if (sets == 0) return nullptr;
-        const uint64_t s = mix(row) % sets;
+        const uint64_t s = set_index(row);
         for (uint32_t w = 0; w < WAYS; ++w)
             if (keys[s * WAYS + w] == row) return &data[(s * WAYS + w) * rb];
         return nullptr;
     }
     void insert(uint32_t row, const uint8_t* bytes) {
         if (sets == 0 || find(row) != nullptr) return;
-        const uint64_t s = mix(row) % sets;
+        const uint64_t s = set_index(row);
         uint32_t w = next[s];
         next[s] = (uint8_t) ((w + 1) % WAYS);
         if (keys[s * WAYS + w] == EMPTY) ++used;

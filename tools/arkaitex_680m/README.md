@@ -69,3 +69,7 @@ python -m unittest discover -s tests -v
 ```
 
 The patch's build-target acceptance and kernel compilation **cannot** be tested here without AMD HIP and a real `gfx1035` device. Existing tests validate the patch's opt-in contract and the benchmark comparator, not hardware speed.
+
+## First optional decoder hot-path experiment (CPU PLE index)
+
+Set `STRATA_680M_PLE_FAST_INDEX=1` only in a candidate model run. The original cache is unchanged by default. For a power-of-two set count (e.g., 1,048,576 cached rows / 8 ways = 131,072 sets), the index calculation uses unsigned bitwise AND instead of integer modulo. Non-power-of-two caches always use modulo. The cache keys, bytes and replacement logic are unchanged; this can only affect host-side indexing cost, not GPU arithmetic or model weights. The portable synthetic test checks 65,536 keys across 17 different capacities, logs CPU-only ns/lookup, and does **not** establish faster Qwen4 decode. Compare actual engine and agent metrics before adopting.
