@@ -1701,37 +1701,54 @@ class StrataEngine:
 
     @staticmethod
     def format_lora_spec(val) -> str | None:
+        """Canonical, bounded native mixture syntax. Never pass unvalidated text to GEN."""
         if val is None:
             return None
+        import re
         if isinstance(val, str):
-            s = val.strip()
-            return s or None
-        if isinstance(val, list):
-            if not val:
+            if val in ("none", "off", "0"):
                 return "none"
-            parts = [str(x).strip() for x in val if str(x).strip()]
-            return ",".join(parts) if parts else "none"
-        if isinstance(val, dict):
-            if not val:
-                return "none"
-            parts = []
-            for k, v in val.items():
-                if not isinstance(k, str) or not k.strip():
-                    raise ValueError(f"lora: invalid adapter name {k!r}")
-                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
-                    raise ValueError(f"lora[{k!r}]: expected finite scale, got {v!r}")
-                parts.append(f"{k.strip()}:{float(v)!r}")
-            return ",".join(parts) if parts else "none"
-        raise ValueError(f"lora: expected string, list, or object, got {type(val).__name__}")
+            if val == "default":
+                return "default"
+            items = val.split(",")
+        elif isinstance(val, list):
+            if any(not isinstance(x, str) for x in val):
+                raise ValueError("lora: list entries must be strings")
+            items = val
+        elif isinstance(val, dict):
+            items = []
+            for name, scale in val.items():
+                if not isinstance(name, str) or isinstance(scale, bool) or not isinstance(scale, (int, float)):
+                    raise ValueError("lora: expected adapter names and numeric scales")
+                if not 0 <= scale <= 1.5:
+                    raise ValueError("lora: scale must be between 0 and 1.5")
+                items.append(f"{name}:{float(scale)}")
+        else:
+            raise ValueError("lora: expected string, list, or object")
+        if not items:
+            return "none"
+        if len(items) > 16:
+            raise ValueError("lora: at most 16 entries")
+        seen = set()
+        parts = []
+        for item in items:
+            m = re.fullmatch(r"([a-z0-9_-]{1,64})(?::([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))?", item)
+            if not m:
+                raise ValueError("lora: invalid adapter name or scale")
+            name, number = m.groups()
+            if name in seen or name in ("none", "off", "default", "0"):
+                raise ValueError("lora: duplicate or reserved adapter name")
+            scale = float(number) if number is not None else 1.0
+            if not math.isfinite(scale) or not 0 <= scale <= 1.5:
+                raise ValueError("lora: scale must be between 0 and 1.5")
+            seen.add(name)
+            parts.append(f"{name}:{scale}")
+        return ",".join(sorted(parts))
 
     @staticmethod
     def lora_key(sampling: dict) -> str:
         spec = StrataEngine.format_lora_spec(sampling.get("lora"))
-        if not spec:
-            return ""
-        if any(c.isspace() for c in spec):
-            raise ValueError(f"lora: whitespace is not allowed in {spec!r}")
-        return f" lora={spec}"
+        return f" lora={spec}" if spec else ""
 
     def _send(self, text: str):
         btrace("send>", text[:60])
@@ -8980,6 +8997,11 @@ def make_handler(svc: Service):
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
+            if req.get("lora") is not None:
+                spec = StrataEngine.format_lora_spec(req["lora"])
+                names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                    raise ValueError("lora: native backend does not have the requested adapters loaded")
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
@@ -9227,6 +9249,11 @@ def make_handler(svc: Service):
             svc.load()
             try:
                 svc.validate_loop_request(req)
+                if req.get("lora") is not None:
+                    spec = StrataEngine.format_lora_spec(req["lora"])
+                    names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                    if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                        raise ValueError("lora: native backend does not have the requested adapters loaded")
             except ValueError as e:
                 raise ResponsesError(str(e), str(e).partition(":")[0]) from None
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
@@ -9287,6 +9314,11 @@ def make_handler(svc: Service):
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
+            if req.get("lora") is not None:
+                spec = StrataEngine.format_lora_spec(req["lora"])
+                names = set(str((getattr(svc.engine, "info", None) or {}).get("lora") or "0").split(",")) - {"0", ""}
+                if not names or (spec not in ("none", "default") and any(x.split(":")[0] not in names for x in spec.split(","))):
+                    raise ValueError("lora: native backend does not have the requested adapters loaded")
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             try:
