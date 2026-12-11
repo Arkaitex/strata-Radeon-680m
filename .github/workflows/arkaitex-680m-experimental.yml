@@ -41,6 +41,12 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -Iengine/include tools/arkaitex_680m/test_ple_cache_index.cpp -o /tmp/arkaitex-ple-index
           /tmp/arkaitex-ple-index
           grep -F ARKAITEX_680M_PLE_FAST_INDEX engine/src/ngram/ple_reader.cpp
+      - name: Compile actual PleReader and test bit-identical SSD row caching
+        run: |
+          c++ -std=c++20 -O2 -pthread -Iengine/include \
+            engine/src/ngram/ple_reader.cpp engine/src/platform/direct_file.cpp \
+            tools/arkaitex_680m/test_ple_reader_parity.cpp -o /tmp/arkaitex-reader-parity
+          /tmp/arkaitex-reader-parity
       - name: Static opt-in gate (HIP compile/device unavailable on hosted runner)
         run: |
           python - <<'PY'
