@@ -73,3 +73,35 @@ The patch's build-target acceptance and kernel compilation **cannot** be tested 
 ## First optional decoder hot-path experiment (CPU PLE index)
 
 Set `ARKAITEX_680M_PLE_FAST_INDEX=1` only in a candidate model run. The original cache is unchanged by default. For a power-of-two set count (e.g., 1,048,576 cached rows / 8 ways = 131,072 sets), the index calculation uses unsigned bitwise AND instead of integer modulo. Non-power-of-two caches always use modulo. The cache keys, bytes and replacement logic are unchanged; this can only affect host-side indexing cost, not GPU arithmetic or model weights. The portable synthetic test checks 65,536 keys across 17 different capacities, logs CPU-only ns/lookup, and does **not** establish faster Qwen4 decode. Compare actual engine and agent metrics before adopting.
+
+## Read-only host audit and experimental Linux build
+
+Your mini PC's Windows installation can run the audit without altering drivers:
+
+\`\`\`powershell
+py -3 tools/arkaitex_680m/preflight.py
+\`\`\`
+
+On Xubuntu or another supported Linux installation:
+
+\`\`\`bash
+python3 tools/arkaitex_680m/preflight.py
+\`\`\`
+
+The report contains only OS/CPU/memory totals, device-family detection, whether \`rocminfo\` reports the *actual* \`gfx1035\`, HIP compiler presence and whether \`vulkaninfo\` responds. It does **not** contain passwords, computer names, serials, user paths, API keys or IP addresses. If \`vulkaninfo\` is not installed, a false flag does **not** prove Vulkan is unavailable.
+
+AMD's current [TheRock GPU matrix](https://github.com/ROCm/TheRock/blob/main/SUPPORTED_GPUS.md) lists \`gfx1035\` with Linux build/sanity/release readiness, and its [release matrix](https://github.com/ROCm/TheRock/blob/main/RELEASES.md) identifies the Radeon 680M target. That is more encouraging than older 680M ROCm compatibility reports, but **does not establish that our Strata kernels or your machine work**. TheRock also lists Windows development builds, while the conventional [Windows HIP SDK support matrix](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/shared/hipsdk/reference/system-requirements.html) omits 680M; our preflight therefore does not claim official Windows HIP support.
+
+After manually installing a matching, functional ROCm HIP toolchain, Linux operators can attempt a guarded compile with:
+
+\`\`\`bash
+bash tools/arkaitex_680m/build-linux-680m.sh
+\`\`\`
+
+The helper **refuses** to build if the native \`gfx1035\` architecture is not visible through ROCm, if the HIP compiler is missing or if \`HSA_OVERRIDE_GFX_VERSION\` is present. It builds \`q4_lite\` into \`build-680m\` and does not install packages, change the kernel or enable remote ports. Passing compilation is not the same as successful GPU execution. Do not run this Linux helper on Windows.
+
+## Cache-index experiment, observed scope
+
+On one GitHub Ubuntu x86-64 CPU runner, the corrected dynamic-divisor microbenchmark showed about **2.81 ns/lookup** for the original modulo set index and **0.56 ns/lookup** for the opt-in masked index (17-capacity, 65,536-key equivalence test passed). This measures a tiny CPU indexing operation, not the full SSD lookup, and **not Qwen4 output tokens/sec**. The first benchmark accidentally let the compiler fold a constant divisor in both arms; those initial equivalent timings were rejected and the test was fixed before quoting the dynamic-divisor result.
+
+Only use \`ARKAITEX_680M_PLE_FAST_INDEX=1\` in a deliberate A/B test, with a power-of-two number of cache sets. The default remains the byte-identical old path. Actual model-level decode and quality benchmarks remain unperformed.
