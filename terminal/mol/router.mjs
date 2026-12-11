@@ -8,9 +8,9 @@ function validateConfig(c) {
   if (!Array.isArray(c.adapters)||!c.adapters.length||c.adapters.length>64) throw Error("adapters must contain 1–64 entries");
   const names=new Set(),paths=new Set();
   for(const a of c.adapters){
-    if(!a||typeof a!=="object"||!(/^[a-z0-9_-]{1,64}$/).test(a.name)||names.has(a.name)) throw Error("invalid/duplicate adapter name");
+    if(!a||typeof a!=="object"||typeof a.name!=="string"||!(/^[a-z0-9_-]{1,64}$/).test(a.name)||names.has(a.name)) throw Error("invalid/duplicate adapter name");
     if(typeof a.path!=="string"||!a.path||paths.has(a.path)) throw Error("invalid/duplicate adapter path");
-    if(!finite(a.scale,0.01,1.5)||!(/^[a-z0-9_-]{1,64}$/).test(a.group)||typeof a.enabled!=="boolean") throw Error("invalid adapter scale/group/enabled");
+    if(!finite(a.scale,0.01,1.5)||typeof a.group!=="string"||!(/^[a-z0-9_-]{1,64}$/).test(a.group)||typeof a.enabled!=="boolean") throw Error("invalid adapter scale/group/enabled");
     for(const k of ["tasks","keywords"]){if(!Array.isArray(a[k])||a[k].some(v=>typeof v!=="string"||!v.trim()||v.length>80)||a[k].length>64) throw Error("invalid "+k);}
     if(a.tasks.some(t=>!(/^[a-z0-9_-]{1,64}$/).test(t)||t==="base")) throw Error("invalid task");
     names.add(a.name);paths.add(a.path);
