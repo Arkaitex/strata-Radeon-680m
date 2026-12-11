@@ -197,7 +197,13 @@ inline DispatchGuard compute_dispatch_guard(const char* gcn_arch, int cu_count, 
     const AmdGen gen = classify_amd_gen(gcn_arch);
     const int cus = cu_count > 0 ? cu_count : 12;
 
-    if (gen == AmdGen::Rdna2) {
+    if (arch_is_exact(gcn_arch, "gfx1035") && integrated) {
+        // Rembrandt Radeon 680M: limited CU count, unified host memory.
+        // Bound long prefill submissions to avoid starving the desktop;
+        // kernel correctness, stability and decode speed are unverified.
+        g.max_prefill_chunk = windows_wddm ? 256 : 512;
+        g.visit_flush_stride = 8;
+    } else if (gen == AmdGen::Rdna2) {
         // RDNA2 (no WMMA, SIMT sdot4/fdot2): keep chunks modest so attention + GEMM stay strictly < 1.0s.
         g.max_prefill_chunk = windows_wddm ? 512 : 1024;
         g.visit_flush_stride = windows_wddm ? 8 : 16;
