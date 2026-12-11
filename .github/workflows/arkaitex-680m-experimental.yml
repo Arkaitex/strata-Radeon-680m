@@ -1,0 +1,42 @@
+name: Arkaitex Radeon 680M experimental guard
+on:
+  push:
+    branches: ['arkaitex/qwen4-680m']
+  pull_request:
+    paths:
+      - engine/cmake/hip_backend.cmake
+      - engine/include/strata/hip_uma_guard.hpp
+      - 'tools/arkaitex_680m/**'
+      - '.github/workflows/arkaitex-680m-experimental.yml'
+permissions:
+  contents: read
+jobs:
+  cpu-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Python tests and syntax
+        run: |
+          python -m unittest discover -s tools/arkaitex_680m -p 'test_lab.py' -v
+          python -m py_compile tools/arkaitex_680m/bench.py tools/arkaitex_680m/prepare_fork.py
+      - name: Compile host-only UMA dispatch guard and verify unchanged legacy paths
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -Iengine/include tools/arkaitex_680m/test_uma_dispatch.cpp -o /tmp/arkaitex-uma-guard
+          /tmp/arkaitex-uma-guard
+      - name: Static opt-in gate (HIP compile/device unavailable on hosted runner)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          cmake = Path('engine/cmake/hip_backend.cmake').read_text()
+          header = Path('engine/include/strata/hip_uma_guard.hpp').read_text()
+          assert 'option(STRATA_EXPERIMENTAL_GFX1035 "Build unvalidated Radeon 680M (gfx1035) HIP kernels" OFF)' in cmake
+          assert 'if(NOT STRATA_EXPERIMENTAL_GFX1035)' in cmake
+          assert 'arch_is_exact(gcn_arch, "gfx1035") && integrated' in header
+          print('Explicit opt-in and device-specific dispatch branch present')
+          PY
