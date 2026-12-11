@@ -6,6 +6,8 @@ function validateConfig(c) {
   if (!integer(c.upstream_port,1,65535)||!integer(c.port,1,65535)||c.port===c.upstream_port) throw Error("invalid/distinct ports required");
   if (!integer(c.max_active,1,4)||!finite(c.max_total_scale,0.01,4)) throw Error("invalid mixture limits");
   if (!Array.isArray(c.adapters)||!c.adapters.length||c.adapters.length>64) throw Error("adapters must contain 1–64 entries");
+  if(c.backend!==undefined&&!['llama.cpp','strata-peft-v1'].includes(c.backend)) throw Error('unknown MoL backend');
+  if(c.backend==='strata-peft-v1'&&c.adapters.length>16) throw Error('native PEFT supports at most 16 resident adapters');
   const names=new Set(),paths=new Set();
   for(const a of c.adapters){
     if(!a||typeof a!=="object"||typeof a.name!=="string"||!(/^[a-z0-9_-]{1,64}$/).test(a.name)||names.has(a.name)) throw Error("invalid/duplicate adapter name");
@@ -31,6 +33,11 @@ function bindAdapters(config,loaded) {
   });
 }
 
+function bindNativeAdapters(config, inventory) {
+  if(inventory?.backend!=='strata-peft-v1'||!Array.isArray(inventory.names)||inventory.names.length!==config.adapters.length||new Set(inventory.names).size!==inventory.names.length) throw Error('native adapter inventory mismatch');
+  return config.adapters.map((a,id)=>{if(!inventory.names.includes(a.name))throw Error('native adapter not loaded: '+a.name);return {...a,id};});
+}
+
 function normalize(s){return " "+s.toLowerCase().replace(/[^a-z0-9_]+/g," ").trim()+" ";}
 
 function selectMixture(config,adapters,req){
@@ -51,8 +58,13 @@ function selectMixture(config,adapters,req){
   }
   const active=new Map(selected.map(a=>[a.id,a.scale]));
   const wire={...req,lora:adapters.map(a=>({id:a.id,scale:active.get(a.id)??0})).sort((a,b)=>a.id-b.id),cache_prompt:false};
+  if(config.backend==='strata-peft-v1') {
+    wire.lora=selected.length?Object.fromEntries(selected.map(a=>[a.name,a.scale])):'none';
+    delete wire.cache_prompt;
+    delete wire.n_cache_reuse;
+  }
   delete wire.mol_task;
   return {wire,selected:selected.map(a=>a.name)};
 }
 
-export { validateConfig, bindAdapters, selectMixture };
+export { validateConfig, bindAdapters, bindNativeAdapters, selectMixture };

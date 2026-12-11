@@ -5,7 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
-import { validateConfig, bindAdapters, selectMixture } from "./router.mjs";
+import { validateConfig, bindAdapters, bindNativeAdapters, selectMixture } from "./router.mjs";
 
 const MAX_BODY=8*1024*1024, MAX_IN_FLIGHT=16, TIMEOUT_MS=30*60*1000;
 function reply(res,status,value){
@@ -39,9 +39,11 @@ export async function createGateway(config,{apiKey,upstreamKey=""}={}){
   const base="http://127.0.0.1:"+config.upstream_port;
   const headers=upstreamKey?{Authorization:"Bearer "+upstreamKey}:{};
   async function inventory(signal){
-    const response=await fetch(base+"/lora-adapters",{headers,signal,redirect:"error"});
+    const native=config.backend==="strata-peft-v1";
+    const response=await fetch(base+(native?"/arkaitex/mol/inventory":"/lora-adapters"),{headers,signal,redirect:"error"});
     if(!response.ok)throw Error("backend does not expose a working LoRA inventory");
     const list=await response.json();
+    if(native)return bindNativeAdapters(config,list);
     if(!Array.isArray(list)||list.some(a=>a?.scale!==0))throw Error("all backend adapters must start disabled");
     return bindAdapters(config,list);
   }
@@ -69,7 +71,8 @@ export async function createGateway(config,{apiKey,upstreamKey=""}={}){
         const adapters=await inventory(ac.signal);
         try{selection=selectMixture(config,adapters,body);}
         catch(e){throw Object.assign(Error(e.message),{status:400});}
-        selection.wire.n_cache_reuse=0;
+        if(config.backend!=='strata-peft-v1')selection.wire.n_cache_reuse=0;
+        else if(body.strata_mcp||body.messages.some(m=>Array.isArray(m?.content)&&m.content.some(p=>p?.type!=='text')))throw Object.assign(Error('experimental native MoL currently supports text requests only, without server-side MCP'),{status:400});
         options.headers["Content-Type"]="application/json";
         options.body=JSON.stringify(selection.wire);
         res.setHeader("X-Arkaitex-MoL",selection.selected.join(",")||"base");
