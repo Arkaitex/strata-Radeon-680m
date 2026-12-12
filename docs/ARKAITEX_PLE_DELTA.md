@@ -76,3 +76,22 @@ training, rotating held-out evaluations, and in-process sparse overlay
 support are next acceptance steps. Runtime table materialization avoids
 changing existing raw, mapped, direct-I/O or GPU gather paths. Do not claim
 a Qwen4 quality gain or hardware speed improvement before real tests.
+
+
+## TaskChat job runner
+
+The TaskChat continual-skill-learning branch now exports a local verified
+dataset from the specialist lane, including job.json and manifest.json.
+On a training host with sufficient memory, install compatible PyTorch,
+Transformers, numpy and psutil and run:
+
+    python terminal/tools/ple_delta_fit.py --job-dir /path/to/ple-training/job --trunk trunk.gguf --table ple.gguf --hf-model /path/to/local/hf-checkpoint --out round1.pledelta --confirm-matching-hf
+
+The CLI checks the frozen dataset and project splits, validates the GGUF
+base hash and tokenizer, masks prompt tokens, requires explicit confirmation
+of the HF/GGUF pairing and records local checkpoint file hashes. That
+confirmation is not independent proof of weight equivalence. It refuses
+insufficient memory for its initial full-model load. It does not solve
+the low-memory Qwen4 trunk training problem. The local dataset verification
+and masking smoke checks passed; actual Transformers model loading and
+training remain untested.
