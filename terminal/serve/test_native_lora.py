@@ -1,6 +1,11 @@
 """Run with python -m unittest serve.test_native_lora from terminal/."""
 import unittest
-from .server import StrataEngine
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from serve.server import StrataEngine
 
 
 class NativeLoraWireTest(unittest.TestCase):
