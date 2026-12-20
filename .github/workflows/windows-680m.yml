@@ -1,0 +1,47 @@
+name: Strata Windows 680M
+on:
+  pull_request:
+    branches: ['arkaitex/qwen4-680m']
+    paths: ['.github/workflows/windows-680m.yml', 'engine/**', 'terminal/tools/hip/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 70
+    env:
+      STRATA_HIP_ARCHS: gfx1035
+      STRATA_NO_VISION: '1'
+      STRATA_NO_SPLIT: '1'
+      STRATA_CMAKE_EXTRA: -DSTRATA_EXPERIMENTAL_GFX1035=ON -DSTRATA_GEOMETRY=q4_lite -DSTRATA_ENABLE_PEFT_LORA=ON
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      ROCM_VENV: D:\roc
+      BUILD_DIR: D:\b
+      PIP_NO_CACHE_DIR: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Compile native Qwen4 lite with optional PEFT
+        shell: cmd
+        run: |
+          python -m pip install ninja
+          python -m venv D:\roc
+          call terminal\tools\hip\build_windows.bat
+      - name: Verify native executable and architecture
+        shell: pwsh
+        run: |
+          $root = 'dist/strata-windows-x64-hip'
+          Get-Content "$root/BUILD.json"
+          if (!(Test-Path "$root/strata.exe")) { throw 'Engine missing' }
+          Get-FileHash dist/strata-windows-x64-hip.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strata-680m-win64
+          path: dist/strata-windows-x64-hip.zip
+          compression-level: 0
+          if-no-files-found: error
