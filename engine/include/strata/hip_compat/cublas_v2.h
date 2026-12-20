@@ -1,6 +1,11 @@
 #pragma once
-#include <hipblas/hipblas.h>
 #include <hipblas/hipblas-version.h>
+// ROCm 6 hipBLAS defaults to its legacy enum ABI. All callers below use
+// hipDataType and the separate hipblasComputeType_t introduced by v2.
+#if hipblasVersionMajor == 2 && !defined(HIPBLAS_V2)
+#define HIPBLAS_V2
+#endif
+#include <hipblas/hipblas.h>
 
 #if hipblasVersionMajor == 0
 // Ubuntu's hipBLAS 0.54 has no workspace API or compute-type enum. Use its

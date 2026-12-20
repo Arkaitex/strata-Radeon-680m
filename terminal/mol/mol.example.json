@@ -1,0 +1,27 @@
+{
+  "upstream_port": 8080,
+  "port": 8081,
+  "max_active": 2,
+  "max_total_scale": 1.5,
+  "adapters": [
+    {
+      "name": "elia",
+      "path": "Elia-Qwen4-35B-A3B-Decision-LoRA-f16.gguf",
+      "scale": 0.6,
+      "group": "decision",
+      "enabled": true,
+      "tasks": [
+        "tool-use",
+        "decision"
+      ],
+      "keywords": [
+        "tool call",
+        "function call",
+        "classify",
+        "classification",
+        "choose",
+        "decision"
+      ]
+    }
+  ]
+}

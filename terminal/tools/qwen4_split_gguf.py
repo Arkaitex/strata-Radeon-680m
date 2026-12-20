@@ -126,12 +126,37 @@ def iq1s_tensor_to_iq1m(data: np.ndarray, chunk_blocks: int = 1 << 16) -> np.nda
     return out.reshape(*data.shape[:-1], data.shape[-1] // IQ1_S_BYTES * IQ1_M_BYTES)
 
 
+def combined_tensors(src, reader, meta):
+    """Read a numbered GGUF set, including a metadata-only first shard."""
+    count = int(meta.get("split.count", 1))
+    match = re.fullmatch(r"(.+)-00001-of-([0-9]{5})[.]gguf", src.name)
+    if not match or not 2 <= count <= 256 or int(match[2]) != count:
+        raise ValueError("expected the first numbered shard and matching split.count")
+    total = int(meta["split.tensors.count"])
+    seen = set()
+    for i in range(count):
+        path = src.with_name(f"{match[1]}-{i+1:05d}-of-{count:05d}.gguf")
+        part = reader if not i else gguf.GGUFReader(str(path))
+        for key, expected in (("split.no",i), ("split.count",count), ("split.tensors.count",total)):
+            if key not in part.fields or int(part.fields[key].contents()) != expected:
+                raise ValueError(f"{path.name}: inconsistent {key}")
+        for tensor in part.tensors:
+            if tensor.name in seen:
+                raise ValueError("duplicate tensor across shards: " + tensor.name)
+            seen.add(tensor.name)
+            yield tensor
+    if len(seen) != total or "per_layer_token_embd.weight" not in seen:
+        raise ValueError("incomplete Qwen4 tensor set")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's shard 1")
     ap.add_argument("--out", required=True)
     ap.add_argument("--iq1s-as-iq1m", action="store_true",
                     help="write IQ1_S routed-expert tensors as IQ1_M with the same values (for engine builds without IQ1_S expert kernels)")
+    ap.add_argument("--combine-shards", action="store_true",
+                    help="include trunk tensors from every numbered GGUF shard")
     a = ap.parse_args()
     src = Path(a.gguf)
     r = gguf.GGUFReader(str(src))
@@ -168,7 +193,7 @@ def main() -> int:
             val = list(val)[:trunk]
         w.add_key_value(key, val, vtype, subtype)
 
-    for t in r.tensors:
+    for t in (combined_tensors(src, r, meta) if a.combine_shards else r.tensors):
         if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
             continue
         data = t.data

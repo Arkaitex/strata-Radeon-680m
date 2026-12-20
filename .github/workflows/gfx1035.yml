@@ -1,0 +1,42 @@
+name: Radeon 680M compile
+on:
+  push:
+    branches: ['arkaitex/mixture-of-loras']
+    paths: ['engine/**', '.github/workflows/gfx1035.yml']
+  pull_request:
+    branches: ["arkaitex/qwen4-680m"]
+    paths: ["engine/**", ".github/workflows/gfx1035.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hip:
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2.4-complete
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['ON','OFF']
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build
+      - name: Compile native mode without a GPU
+        run: |
+          export PATH=/opt/rocm/bin:/opt/rocm/llvm/bin:$PATH
+          mode=${{ matrix.mode }}
+            cmake -S engine -B build-680m -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/rocm \
+              -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_EXPERIMENTAL_GFX1035=ON \
+              -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_HIP_ARCHITECTURES=gfx1035 -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_TESTS=OFF \
+              -DSTRATA_ENABLE_PEFT_LORA=$mode
+            ninja -C build-680m -j4 -k 8 strata
+            cp "$(find build-680m -type f -name strata -print -quit)" "strata-gfx1035-peft-$mode"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-gfx1035-peft-${{ matrix.mode }}
+          path: strata-gfx1035-peft-*
