@@ -34,7 +34,7 @@ jobs:
               -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_EXPERIMENTAL_GFX1035=ON \
               -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_HIP_ARCHITECTURES=gfx1035 -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_TESTS=OFF \
               -DSTRATA_ENABLE_PEFT_LORA=$mode
-            cmake --build build-680m --target strata -j4 -k 8
+            ninja -C build-680m -j4 -k 8 strata
             cp "$(find build-680m -type f -name strata -print -quit)" "strata-gfx1035-peft-$mode"
       - uses: actions/upload-artifact@v4
         with:

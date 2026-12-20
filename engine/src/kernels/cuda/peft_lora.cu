@@ -1057,13 +1057,15 @@ bool peft_lora_parse_spec(const std::string& spec, std::vector<float>& scales, s
         err = "no --lora adapters are loaded";
         return false;
     }
+    std::set<int> seen;
+    if (spec.back() == ',') { err = "empty trailing adapter"; return false; }
     size_t pos = 0;
     while (pos < spec.size()) {
         size_t comma = spec.find(',', pos);
         const std::string item =
             (comma == std::string::npos) ? spec.substr(pos) : spec.substr(pos, comma - pos);
         pos = (comma == std::string::npos) ? spec.size() : comma + 1;
-        if (item.empty()) continue;
+        if (item.empty()) { err = "empty adapter"; return false; }
         size_t colon = item.rfind(':');
         std::string name = item;
         float sc = 1.0f;
@@ -1082,6 +1084,7 @@ bool peft_lora_parse_spec(const std::string& spec, std::vector<float>& scales, s
             err = "unknown lora adapter '" + name + "'";
             return false;
         }
+        if (!seen.insert(idx).second) { err = "duplicate adapter"; return false; }
         scales[(size_t) idx] = sc;
     }
     return true;
@@ -1094,7 +1097,9 @@ bool peft_lora_set_active(const std::vector<float>& scales, std::string& err) {
         return false;
     }
     if (scales == g_active_scales) return true;
-    g_active_scales = scales;
+    if (std::any_of(scales.begin(), scales.end(), [](float s) {
+            return !std::isfinite(s) || s < 0.0f || s > 1.5f;
+        })) { err = "invalid device scale"; return false; }
 
     float sc[kPeftMaxAdapters] = {};
     for (size_t i = 0; i < scales.size() && i < (size_t) kPeftMaxAdapters; ++i) sc[i] = scales[i];
@@ -1113,6 +1118,9 @@ bool peft_lora_set_active(const std::vector<float>& scales, std::string& err) {
         }
     }
     (void) cudaSetDevice(saved_dev);
+    // Publish only after every upload succeeded. A failed update ends the
+    // serving loop, so a partially updated device cannot serve another request.
+    if (ok) g_active_scales = scales;
     return ok;
 }
 
