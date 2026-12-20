@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from gguf_to_peft import BASE, convert
@@ -29,11 +30,52 @@ def verified(root, name, record):
     if digest.hexdigest()!=expected:raise ValueError("checksum mismatch: "+name)
     return path
 
-def prepare(pack,config,out,ids,upstream_port,port):
+def starter_catalog(profile, root):
+    """Read a trusted local desktop profile without fetching anything."""
+    profile = read(profile)
+    if profile.get("backend") != "llama.cpp":
+        raise ValueError("expected a desktop GGUF starter profile")
+    entries, records = [], {}
+    for a in profile["adapters"]:
+        if not a.get("enabled"):
+            continue
+        name = a["name"]
+        if (not re.fullmatch("[a-z0-9_-]{1,64}", name) or name in records
+                or name in {"0","off","none","default"}
+                or not re.fullmatch("[a-z0-9_-]{1,64}", a["group"])
+                or not 0.01 <= a["scale"] <= 1.5
+                or not re.fullmatch("[a-f0-9]{64}", a["sha256"])
+                or a["path"] != name + ".gguf"):
+            raise ValueError("invalid starter entry")
+        filename = a["path"]
+        path = root / filename
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("expected local GGUF file: " + filename)
+        entry = dict(a, id=name, files=[filename], format="gguf", repo="local", tasks=[])
+        records[name] = dict(complete=True, repo="local",
+                             files={filename:dict(size=path.stat().st_size, sha256=a["sha256"])})
+        entries.append(entry)
+    return (dict(base=BASE, adapters=entries), dict(base=BASE, adapters=records),
+            profile["max_active"], profile["max_total_scale"])
+
+
+def prepare(pack,config,out,ids,upstream_port,port,profile=None,max_active=None):
     pack=pack.resolve();out=out.resolve()
     if out.exists():raise ValueError("output directory must not already exist")
-    catalog=read(pack/"manifest.json")
-    lock=read(pack/"adapters/download-lock.json")
+    if profile:
+        catalog, lock, limit, total = starter_catalog(profile, pack)
+        if ids is None:
+            ids = list(lock["adapters"])
+    else:
+        catalog=read(pack/"manifest.json")
+        lock=read(pack/"adapters/download-lock.json")
+        limit, total = 1, 1.5
+        if not ids:
+            raise ValueError("choose adapters with --adapters")
+    if max_active is not None:
+        limit = max_active
+    if type(limit) is not int or not 1 <= limit <= 4 or not 0.01 <= total <= 4:
+        raise ValueError("invalid mixture limits")
     if catalog.get("base")!=BASE or lock.get("base")!=BASE:
         raise ValueError("wrong base model")
     entries={a["id"]:a for a in catalog["adapters"]}
@@ -58,7 +100,8 @@ def prepare(pack,config,out,ids,upstream_port,port):
             raise ValueError("requires a separate recurrent runtime: "+id)
         if a["group"] in groups:raise ValueError("choose only one adapter per conflict group")
         groups.add(a["group"])
-        files={name:verified(pack/"adapters"/id,name,entry["files"][name]) for name in a["files"]}
+        root=pack if profile else pack/"adapters"/id
+        files={name:verified(root,name,entry["files"][name]) for name in a["files"]}
         if a["format"]=="peft":
             c=read(files["adapter_config.json"])
             if c.get("peft_type")!="LORA" or c.get("base_model_name_or_path")!=BASE:
@@ -77,7 +120,7 @@ def prepare(pack,config,out,ids,upstream_port,port):
         adapters.append({"name":id,"path":str(path),"group":a["group"],"scale":a["scale"],"enabled":True,"tasks":a["tasks"],"keywords":a["keywords"]})
     cfg["args"] += ["--pipeline-windows","0"]
     cfg["lazy_load"]=False
-    mol={"backend":"strata-peft-v1","upstream_port":upstream_port,"port":port,"max_active":1,"max_total_scale":1.5,"adapters":adapters}
+    mol={"backend":"strata-peft-v1","upstream_port":upstream_port,"port":port,"max_active":limit,"max_total_scale":total,"adapters":adapters}
     (out/"strata-mol.json").write_text(json.dumps(cfg,indent=2)+"\n",encoding="utf-8")
     (out/"mol.local.json").write_text(json.dumps(mol,indent=2)+"\n",encoding="utf-8")
     print("Generated native configs; no model or server was started:",out)
@@ -85,6 +128,8 @@ def prepare(pack,config,out,ids,upstream_port,port):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pack",required=True,type=Path);p.add_argument("--config",required=True,type=Path)
-    p.add_argument("--out",required=True,type=Path);p.add_argument("--adapters",required=True,nargs="+")
+    p.add_argument("--out",required=True,type=Path);p.add_argument("--adapters",nargs="+")
+    p.add_argument("--starter-profile",type=Path,help="trusted desktop JSON, with --pack pointing to the downloaded adapters directory")
+    p.add_argument("--max-active",type=int,choices=range(1,5))
     p.add_argument("--upstream-port",type=int,default=8080);p.add_argument("--port",type=int,default=8081)
-    a=p.parse_args();prepare(a.pack,a.config,a.out,a.adapters,a.upstream_port,a.port)
+    a=p.parse_args();prepare(a.pack,a.config,a.out,a.adapters,a.upstream_port,a.port,a.starter_profile,a.max_active)
