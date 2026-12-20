@@ -8403,7 +8403,9 @@ def make_handler(svc: Service):
                 if self._authorized():
                     raw = str((getattr(svc.engine, "info", None) or {}).get("lora") or "0")
                     names = [n for n in raw.split(",") if n and n != "0"]
-                    self._json(200, {"backend": "strata-peft-v1", "names": names})
+                    self._json(200, {"backend": "strata-peft-v1", "names": names,
+                                     "engine": "strata" if isinstance(svc.engine, StrataEngine) else "other",
+                                     "model": svc.model, "chat_count": 1})
             elif path == "/props":
                 if self._authorized():
                     self._props()
@@ -8573,6 +8575,22 @@ def make_handler(svc: Service):
                     self._json(code, body)
                 elif path == "/completion":
                     self._hy4_flash_completion(req)
+                elif path == "/v1/chat/count_tokens":
+                    # Share OpenAI rendering, including literal-token escaping and the schema prompt.
+                    if not isinstance(svc.engine, StrataEngine):
+                        raise ValueError("requires native Strata")
+                    req = svc.with_shared(req, "openai")
+                    messages, tools, kw = openai_to_messages(req)
+                    require_messages(messages)
+                    self._no_local_images(messages)
+                    if any(not isinstance(m.get("content"), str) for m in messages) or req.get("strata_mcp"):
+                        raise ValueError("only text prompts without server tools can be counted")
+                    if tool_choice_of(req.get("tool_choice"))[0] == "none":
+                        tools = None
+                    if forced_call(req.get("tool_choice"), tools):
+                        raise ValueError("forced tool prefixes cannot be counted by this route")
+                    messages, _ = prepare_format(req.get("response_format"), messages, with_tools=bool(tools))
+                    self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
                 elif path == "/v1/chat/completions":
                     self._openai(req)
                 elif path == "/v1/messages":
