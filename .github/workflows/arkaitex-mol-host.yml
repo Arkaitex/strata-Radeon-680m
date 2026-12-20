@@ -2,6 +2,8 @@ name: Arkaitex native MoL host tests
 on:
   push:
     branches: ['arkaitex/mixture-of-loras']
+  pull_request:
+    branches: ["arkaitex/qwen4-680m"]
   workflow_dispatch:
 permissions:
   contents: read
