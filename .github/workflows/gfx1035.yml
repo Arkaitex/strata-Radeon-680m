@@ -12,31 +12,31 @@ permissions:
 jobs:
   hip:
     runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:7.2.4-complete
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['ON','OFF']
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install HIP compiler and BLAS
+      - name: Install build tools
         run: |
-          set -eo pipefail
-          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg >/dev/null
-          echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/6.4.3 noble main' | sudo tee /etc/apt/sources.list.d/rocm.list
-          printf "Package: *\nPin: origin repo.radeon.com\nPin-Priority: 600\n" | sudo tee /etc/apt/preferences.d/rocm
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends hip-dev rocm-device-libs hipcc hipblas-dev rocblas-dev ninja-build
-      - name: Compile both native modes without a GPU
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build
+      - name: Compile native mode without a GPU
         run: |
           export PATH=/opt/rocm/bin:/opt/rocm/llvm/bin:$PATH
-          for mode in ON OFF; do
+          mode=${{ matrix.mode }}
             cmake -S engine -B build-680m -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/rocm \
               -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_EXPERIMENTAL_GFX1035=ON \
               -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_HIP_ARCHITECTURES=gfx1035 -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_TESTS=OFF \
               -DSTRATA_ENABLE_PEFT_LORA=$mode
-            cmake --build build-680m --target strata -j3
+            cmake --build build-680m --target strata -j4 -k 8
             cp "$(find build-680m -type f -name strata -print -quit)" "strata-gfx1035-peft-$mode"
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-gfx1035-experimental
+          name: linux-gfx1035-peft-${{ matrix.mode }}
           path: strata-gfx1035-peft-*
